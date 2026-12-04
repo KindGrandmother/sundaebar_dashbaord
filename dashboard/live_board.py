@@ -27,66 +27,63 @@ CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".board_ca
 
 # ---------------------------------------------------------------- reading the Lab
 
+# The Lab renders its submissions list server-side now, so the browser no longer makes the
+# per-page "submissions?...&limit=10" XHR the bot used to capture, and the old pager is gone.
+# Instead the bot calls the public API directly from the page (the site's Origin, which the
+# API requires), reading the whole list in pages of 100.
+API = "https://api.sundaebar.ai/api/v2"
+FETCH_JSON_JS = """async (url) => {
+  try {
+    const r = await fetch(url, {headers: {accept: 'application/json'}});
+    let body = null; try { body = await r.json(); } catch (e) {}
+    return {status: r.status, body};
+  } catch (e) { return {status: 0, error: String(e)}; }
+}"""
+
+
+def api_get(pg, path):
+    """GET an API path from the page context; returns the parsed body or raises."""
+    res = pg.evaluate(FETCH_JSON_JS, f"{API}/{path}")
+    if res.get("status") != 200 or res.get("body") is None:
+        raise RuntimeError(f"Lab API {path.split('?')[0]} returned HTTP {res.get('status')}"
+                           + (f" ({res['error']})" if res.get("error") else ""))
+    return res["body"]
+
+
 def scrape(pg, want_round):
-    got = {}
-
-    def on(r):
-        u = r.url
-        if "api.sundaebar.ai/api/v2/" not in u:
-            return
-        try:
-            if "challenges?limit=" in u:
-                got["challenges"] = r.json()
-            elif "/submissions?" in u and "limit=10" in u:
-                got[u] = r.json()
-        except Exception:
-            pass
-
-    pg.on("response", on)
-    try:
-        v = want_round
-        if v is None:
-            pg.goto(f"{SITE}/lab/challenges", wait_until="networkidle", timeout=90000)
-            chs = (got.get("challenges") or {}).get("challenges") or []
-            if not chs:
-                raise RuntimeError("Could not read the challenge list from the Lab")
-            live = [c for c in chs if c.get("status") == "active" or c.get("submissions_open")]
-            v = max(c["version"] for c in (live or chs))
-        pg.goto(f"{SITE}/lab/challenges/sbc{v}", wait_until="networkidle", timeout=90000)
-        base = pg.url.split("?")[0].split("#")[0].rstrip("/")
-        if "/lab/challenges/sbc" not in base:
-            raise RuntimeError(f"Round SBC{v} not found")
-        for k in [k for k in got if k.startswith("http")]:
-            got.pop(k)
-        pg.goto(base + "/submissions", wait_until="networkidle", timeout=90000)
-        pg.wait_for_timeout(800)
-        nxt = pg.locator('button[aria-label="Go to next page"]').first
-        for _ in range(300):
-            try:
-                if nxt.count() == 0 or nxt.is_disabled():
-                    break
-            except Exception:
-                break
-            before = sum(k.startswith("http") for k in got)
-            nxt.click()
-            for _ in range(60):
-                pg.wait_for_timeout(200)
-                if sum(k.startswith("http") for k in got) > before:
-                    break
-            else:
-                break
-        subs, meta, seen = [], {}, set()
-        for k, val in got.items():
-            if k.startswith("http"):
-                meta = {x: val.get(x) for x in val if x != "submissions"}
-                for s in val.get("submissions", []):
-                    if s["id"] not in seen:
-                        seen.add(s["id"])
-                        subs.append(s)
-        ch = next((c for c in (got.get("challenges") or {}).get("challenges", []) if c.get("version") == v), {})
-        return summarise(v, base, subs, meta, ch)
-    finally:
-        pg.remove_listener("response", on)
+    # Be on the sundaebar origin so the API accepts our fetches.
+    if "sundaebar.ai" not in (pg.url or ""):
+        pg.goto(f"{SITE}/lab/challenges", wait_until="domcontentloaded", timeout=90000)
+    chs = (api_get(pg, "challenges?limit=100") or {}).get("challenges") or []
+    if not chs:
+        raise RuntimeError("Could not read the challenge list from the Lab")
+    v = want_round
+    if v is None:
+        live = [c for c in chs if c.get("status") == "active" or c.get("submissions_open")]
+        v = max(c["version"] for c in (live or chs))
+    ch = next((c for c in chs if c.get("version") == v), None)
+    if not ch or not ch.get("id"):
+        raise RuntimeError(f"Round SBC{v} not found on the Lab")
+    cid = ch["id"]
+    pg.goto(f"{SITE}/lab/challenges/sbc{v}", wait_until="domcontentloaded", timeout=90000)
+    base = pg.url.split("?")[0].split("#")[0].rstrip("/")
+    if "/lab/challenges/sbc" not in base:
+        base = f"{SITE}/lab/challenges/sbc{v}"
+    # Read every submission in pages of 100.
+    subs, meta, seen = [], {}, set()
+    for page_n in range(1, 101):  # safety cap: 10,000 submissions
+        j = api_get(pg, f"submissions?challenge_id={cid}&page={page_n}&limit=100")
+        if not meta:
+            meta = {x: j.get(x) for x in j if x != "submissions"}
+        batch = j.get("submissions") or []
+        for s in batch:
+            if s.get("id") and s["id"] not in seen:
+                seen.add(s["id"])
+                subs.append(s)
+        total = meta.get("count") or meta.get("total_submissions") or 0
+        if len(batch) < 100 or (total and len(subs) >= total):
+            break
+    return summarise(v, base, subs, meta, ch)
 
 
 def trim_tasks(v):
