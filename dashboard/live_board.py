@@ -289,6 +289,7 @@ th{position:sticky;top:0;background:var(--panel);text-align:left;color:var(--mut
 td{padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}.n{text-align:right}
 tr.lead td{background:var(--lead)}tr.new td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
 .hk{font-family:ui-monospace,Consolas,monospace;cursor:copy;border-bottom:1px dotted var(--mut)}
+th .sort{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;gap:4px;align-items:center}th .sort:hover{color:var(--fg)}th .sort[aria-sort]{color:var(--fg)}th .sort i{font-style:normal;font-size:10px;opacity:.8}th .sort:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .lk{background:none;border:0;padding:0;font:inherit;color:var(--accent);cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
 .lk:hover{text-decoration-style:solid}.lk:focus-visible,.hk:focus-visible,button.b:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .pill{display:inline-block;padding:0 8px;border-radius:999px;border:1px solid currentColor;font-size:11px;line-height:17px}
@@ -319,8 +320,8 @@ tr.avg td{font-weight:600;border-top:2px solid var(--line)}
 <span id="gst" class="gst" aria-live="polite"></span><button class="lk" id="gtk" type="button" hidden>GitHub token</button>
 <span class="asof" id="asof"></span></div>
 <div class="tiles" id="tiles"></div>
-<div class="two"><section class="card"><h2>Ranking <small id="rc"></small></h2><p class="note">Click a <b>score</b> for per-sample grades, a <b>submission</b> to download its skill, a <b>Sim. other</b> value for the closest other submission. Green = current leader; blue edge = submitted in the last hour.</p>
-<div class="sc"><table><thead><tr><th class="n">#</th><th>User</th><th class="n">UID</th><th>Hotkey</th><th class="n">Score</th><th>Integrity</th><th>Submission</th><th>Submitted (UTC)</th><th class="n">Sim. other</th></tr></thead><tbody id="rank"></tbody></table></div></section>
+<div class="two"><section class="card"><h2>Ranking <small id="rc"></small></h2><p class="note">Click a <b>score</b> for per-sample grades, a <b>submission</b> to download its skill, a <b>Sim. other</b> value for the closest other submission. Click a column header to sort (again to reverse). Green = current leader; blue edge = submitted in the last hour.</p>
+<div class="sc"><table><thead><tr id="rankhead"><th class="n" data-k="pos">#</th><th data-k="username">User</th><th class="n" data-k="uid">UID</th><th>Hotkey</th><th class="n" data-k="score">Score</th><th>Integrity</th><th>Submission</th><th data-k="submitted">Submitted (UTC)</th><th class="n" data-k="sim_other">Sim. other</th></tr></thead><tbody id="rank"></tbody></table></div></section>
 <div><section class="card"><h2>Waiting <small id="wc"></small></h2><p class="note">Uploaded, not scored yet, oldest first.</p>
 <div class="sc s"><table><thead><tr><th class="n">Q</th><th>User</th><th class="n">UID</th><th>Hotkey</th><th>Status</th><th>Submitted (UTC)</th></tr></thead><tbody id="wait"></tbody></table></div></section>
 <section class="card"><h2>Failed <small id="fc"></small></h2>
@@ -417,6 +418,17 @@ function showSim(r){
 }
 
 /* ---------- board ---------- */
+// ---- ranking sort: click a column header; click again to reverse. Remembered in this browser.
+const SORT_DEF={pos:1,username:1,uid:1,score:-1,submitted:1,sim_other:-1};
+let SORT=(()=>{try{const v=JSON.parse(localStorage.getItem('sn121_sort')||'null');if(v&&SORT_DEF[v.k]!=null&&(v.d===1||v.d===-1))return v}catch(e){}return {k:'pos',d:1}})();
+function sortRows(R){const k=SORT.k,d=SORT.d;const val=r=>{const v=r[k];return k==='username'?String(v||'').toLowerCase():v};
+ return [...R].sort((a,b)=>{const x=val(a),y=val(b);if(x==null&&y==null)return a.pos-b.pos;if(x==null)return 1;if(y==null)return -1;return (x<y?-1:x>y?1:0)*d||a.pos-b.pos})}
+function sortHeads(){document.querySelectorAll('#rankhead th[data-k]').forEach(th=>{let b=th.querySelector('.sort');
+ if(!b){b=el('button',null,'sort');b.type='button';b.append(el('span',th.textContent),el('i'));th.replaceChildren(b);
+  b.onclick=()=>{const k=th.dataset.k;SORT=SORT.k===k?{k,d:-SORT.d}:{k,d:SORT_DEF[k]};try{localStorage.setItem('sn121_sort',JSON.stringify(SORT))}catch(e){}draw()}}
+ const on=SORT.k===th.dataset.k,label=b.firstChild.textContent;b.querySelector('i').textContent=on?(SORT.d===1?'▲':'▼'):'';
+ if(on)b.setAttribute('aria-sort',SORT.d===1?'ascending':'descending');else b.removeAttribute('aria-sort');
+ b.setAttribute('aria-label','Sort by '+label+(on?(SORT.d===1?', ascending':', descending'):''))})}
 function draw(){
  $('asof').replaceChildren();if(ERR)$('asof').appendChild(el('span','Last read failed: '+ERR+' · ','err'));
  if(!D){$('asof').appendChild(document.createTextNode(BUSY?'Reading the Lab…':''));return}
@@ -431,11 +443,12 @@ function draw(){
  $('tiles').replaceChildren(...T.map(([k,v,s])=>{const t=el('div',null,'t');t.append(el('div',k,'k'),el('div',String(v),'v'),el('div',s,'s'));return t}));
  let R=D.rows.filter(r=>r.status==='scored'&&r.score!=null).sort((a,b)=>a.pos-b.pos);
  if($('best').checked){const s=new Set();R=R.filter(r=>{const k=r.hotkey||r.username;if(s.has(k))return false;s.add(k);return true})}
+ R=sortRows(R);sortHeads();
  const RF=R.filter(match);$('rc').textContent=RF.length+($('best').checked?' miners':' entries');
  fill('rank',RF.map(r=>row([[r.pos,'n'],[user(r.username)],[r.uid,'n'],[hk(r.hotkey)],[lk(f3(r.score),()=>showScore(r),'Score detail for '+r.submission),'n'],[pill(r.integrity||'—',r.integrity==='active'?'ok':r.integrity?'bad':'mut')],[lk(r.submission,()=>showFiles(r),'Download '+r.submission)],[r.submitted],[r.sim_other==null?'—':lk((+r.sim_other).toFixed(3),()=>showSim(r),'Similarity for '+r.submission),'n']],(r.leader?'lead ':'')+(recent(r)?'new':''))),9,'Nothing scored yet.');
  const W=D.rows.filter(r=>r.status!=='scored'&&r.status!=='failed').sort((a,b)=>a.submitted<b.submitted?-1:1);$('wc').textContent=W.length+' waiting';
  fill('wait',W.map((r,i)=>[i+1,r]).filter(([,r])=>match(r)).map(([i,r])=>row([[i,'n'],[user(r.username)],[r.uid,'n'],[hk(r.hotkey)],[pill(r.status,'warn')],[r.submitted]])),6,'Queue is empty.');
- const F=D.rows.filter(r=>r.status==='failed');$('fc').textContent=F.length+' failed';
+ const F=D.rows.filter(r=>r.status==='failed').sort((a,b)=>a.submitted<b.submitted?-1:1);$('fc').textContent=F.length+' failed';
  fill('fail',F.filter(match).map(r=>row([[user(r.username)],[r.uid,'n'],[hk(r.hotkey)],[lk(r.submission,()=>showFiles(r),'Download '+r.submission)],[r.submitted]])),5,'No failed evaluations.');
  document.title=(L?f3(L.score)+' '+user(L.username)+' · ':'')+'SN121 Live Board';
 }
